@@ -1324,9 +1324,6 @@ def training_log(
             if writer:
                 writer.add_scalar("throughput/tflops/device", per_gpu_tf, iteration)
                 writer.add_scalar("throughput/tflops", per_gpu_tf * get_world_size_safe(), iteration)
-        if tokens_per_sec_per_gpu is not None and logger_config.log_throughput_to_tensorboard:
-            if writer:
-                writer.add_scalar("throughput/tokens_per_sec_per_gpu", tokens_per_sec_per_gpu, iteration)
             if wandb_writer:
                 wandb_writer.log({"throughput/tflops/device": per_gpu_tf}, iteration)
                 wandb_writer.log({"throughput/tflops": per_gpu_tf * get_world_size_safe()}, iteration)
@@ -1344,6 +1341,21 @@ def training_log(
                         "throughput/tflops/device": per_gpu_tf,
                         "throughput/tflops": per_gpu_tf * get_world_size_safe(),
                     },
+                    step=iteration,
+                )
+        if tokens_per_sec_per_gpu is not None and logger_config.log_throughput_to_tensorboard:
+            if writer:
+                writer.add_scalar("throughput/tokens_per_sec_per_gpu", tokens_per_sec_per_gpu, iteration)
+            if wandb_writer:
+                wandb_writer.log({"throughput/tokens_per_sec_per_gpu": tokens_per_sec_per_gpu}, iteration)
+            if mlflow_logger:
+                mlflow_logger.log_metrics(
+                    metrics={"throughput/tokens_per_sec_per_gpu": tokens_per_sec_per_gpu},
+                    step=iteration,
+                )
+            if comet_logger:
+                comet_logger.log_metrics(
+                    {"throughput/tokens_per_sec_per_gpu": tokens_per_sec_per_gpu},
                     step=iteration,
                 )
         # timers
