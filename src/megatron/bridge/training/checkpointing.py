@@ -1927,19 +1927,24 @@ def cleanup_old_non_persistent_checkpoint(
         do_async: If True, performs cleanup in a background thread.
         max_iteration: If set, ignores newer iteration directories that may still be incomplete.
     """
-    # NOTE: 使用 local_rank 而不是 global rank，确保每台机器都清理本地文件系统上的 checkpoint
-    local_rank = int(os.environ.get("LOCAL_RANK", 0))
-    if torch.distributed.is_initialized() and local_rank != 0:
-        return
-
     iter_prefix = "iter_"
+    is_msc = MultiStorageClientFeature.is_enabled()
+    is_remote = str(save_dir).startswith(("msc://", "bos://"))
 
-    if MultiStorageClientFeature.is_enabled():
+    # Remote checkpoints are shared by all nodes, so only the global rank 0 removes them.
+    # Local checkpoints live on each machine, so every node's local rank 0 removes them.
+    if torch.distributed.is_initialized():
+        if is_remote and torch.distributed.get_rank() != 0:
+            return
+        if not is_remote and int(os.environ.get("LOCAL_RANK", 0)) != 0:
+            return
+
+    if is_msc:
         msc = MultiStorageClientFeature.import_package()
-        list_dir = lambda: msc.Path(save_dir).rglob(f"{iter_prefix}*")
+        list_dir = lambda: msc.Path(save_dir).glob(f"{iter_prefix}*")
         remove = lambda ckpt: msc.delete(str(ckpt), recursive=True)
     else:
-        list_dir = lambda: Path(save_dir).rglob(f"{iter_prefix}*")
+        list_dir = lambda: Path(save_dir).glob(f"{iter_prefix}*")
         remove = lambda ckpt: shutil.rmtree(ckpt)
 
     iter_ckpts = list_dir()
@@ -1964,7 +1969,11 @@ def cleanup_old_non_persistent_checkpoint(
     def remove_iter_ckpts(_iter_ckpts):
         with _CHECKPOINT_CLEANUP_LOCK:
             for ckpt in _iter_ckpts:
-                remove(ckpt)
+                try:
+                    remove(ckpt)
+                except Exception as e:
+                    # Retention is best-effort; a failed delete must not abort training.
+                    logger.warning(f"Failed to remove old checkpoint {ckpt}: {e}", exc_info=True)
 
     if do_async:
         threading.Thread(target=remove_iter_ckpts, args=(rm_iter_ckpts,)).start()

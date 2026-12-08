@@ -3062,16 +3062,39 @@ class TestCleanupNonPersistentCheckpoints:
         retained_checkpoints = sorted(checkpoint.name for checkpoint in msc.Path(save_dir).glob("iter_*"))
         assert retained_checkpoints == ["iter_0003000"]
 
-    @patch("torch.distributed.is_initialized")
-    @patch("torch.distributed.get_rank")
-    def test_cleanup_old_non_persistent_checkpoint_non_rank0(self, mock_get_rank, mock_dist_init):
-        """Test that non-rank0 processes don't perform cleanup."""
-        mock_dist_init.return_value = True
-        mock_get_rank.return_value = 1
+    @patch("torch.distributed.is_initialized", return_value=True)
+    @patch("torch.distributed.get_rank", return_value=3)
+    @patch("megatron.bridge.training.checkpointing.MultiStorageClientFeature")
+    def test_cleanup_old_non_persistent_checkpoint_msc_non_rank0(
+        self, mock_msc_feature, mock_get_rank, mock_dist_init
+    ):
+        """MSC checkpoints are shared across nodes, so only global rank 0 cleans them."""
+        mock_msc_feature.is_enabled.return_value = True
 
-        with patch("shutil.rmtree") as mock_rmtree:
-            cleanup_old_non_persistent_checkpoint("/fake/dir", leave_ckpt_num=1)
+        cleanup_old_non_persistent_checkpoint("msc://default/fake/checkpoints", leave_ckpt_num=1)
+
+        mock_msc_feature.import_package.assert_not_called()
+
+    @patch("torch.distributed.is_initialized", return_value=True)
+    def test_cleanup_old_non_persistent_checkpoint_non_rank0(self, mock_dist_init, tmp_path):
+        """Local checkpoints are cleaned by each node's local rank 0 only."""
+        for name in ("iter_0001000", "iter_0002000"):
+            (tmp_path / name).mkdir()
+
+        with patch.dict(os.environ, {"LOCAL_RANK": "1"}), patch("shutil.rmtree") as mock_rmtree:
+            cleanup_old_non_persistent_checkpoint(str(tmp_path), leave_ckpt_num=1)
             mock_rmtree.assert_not_called()
+
+    @patch("torch.distributed.is_initialized", return_value=False)
+    def test_cleanup_old_non_persistent_checkpoint_swallows_delete_errors(self, mock_dist_init, tmp_path):
+        """A failed delete is logged, not raised, so retention never aborts training."""
+        for name in ("iter_0001000", "iter_0002000"):
+            (tmp_path / name).mkdir()
+
+        with patch("shutil.rmtree", side_effect=RuntimeError("InternalError")) as mock_rmtree:
+            cleanup_old_non_persistent_checkpoint(str(tmp_path), leave_ckpt_num=0, do_async=False)
+
+        assert mock_rmtree.call_count == 2
 
     @patch("torch.distributed.is_initialized")
     @patch("torch.distributed.get_rank")
